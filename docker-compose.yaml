@@ -330,8 +330,8 @@ services:
       - KC_CACHE=local                   # one node: no cluster discovery at start-up
       - KC_BOOTSTRAP_ADMIN_USERNAME=${KEYCLOAK_ADMIN:-admin}
       - KC_BOOTSTRAP_ADMIN_PASSWORD=${KEYCLOAK_ADMIN_PASSWORD:-}
-      # keycloak/start.sh: MFA for everyone (flow browser-mfa), set up once per realm; off to skip
-      - GRAPHRAG_KEYCLOAK_MFA=${KEYCLOAK_MFA:-required}
+      # keycloak/start.sh: MFA optional (each person turns it on); required: browser-mfa flow for everyone, set once per realm
+      - GRAPHRAG_KEYCLOAK_MFA=${KEYCLOAK_MFA:-optional}
       # ... and no second sign-in to set up / reset one's authenticator within this many seconds
       - GRAPHRAG_KEYCLOAK_AIA_MAX_AGE=${KEYCLOAK_AIA_MAX_AGE:-43200}
       # Substituted in the imported realm file

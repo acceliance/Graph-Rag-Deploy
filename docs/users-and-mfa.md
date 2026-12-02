@@ -39,16 +39,16 @@ Graph-RAG never asks for the code itself when a provider signs people in: the pr
 
 | | Keycloak | Microsoft Entra ID | Google Workspace |
 |---|---|---|---|
-| Default | **Mandatory for everyone**: the realm's browser flow is *browser-mfa* (`KEYCLOAK_MFA=off` before the first start leaves it out) | Your tenant's rules | Your domain's rules |
-| Make it mandatory for everyone | *Authentication ▸ Flows ▸ browser-mfa*: *OTP Form* = *Required*, then *Action ▸ Bind flow ▸ Browser flow* | entra.microsoft.com ▸ *Protection ▸ Conditional Access*: a policy *Require multifactor authentication* for all users (Entra ID P1), or *Security defaults* (free, all or nothing) | admin.google.com ▸ *Security ▸ 2-Step Verification* ▸ *Enforcement: On* |
+| Default | **Optional**: each person turns it on for themselves (row below); Keycloak's *browser* flow then asks them for their code (`KEYCLOAK_MFA=required` makes it mandatory for everyone) | Your tenant's rules | Your domain's rules |
+| Make it mandatory for everyone | `KEYCLOAK_MFA=required` and `KEYCLOAK_ADMIN_PASSWORD` in `.env`, restart Keycloak: the start-up script installs and binds *browser-mfa* (once). Already installed: *Authentication ▸ Flows ▸ browser-mfa* ▸ *Action ▸ Bind flow ▸ Browser flow* | entra.microsoft.com ▸ *Protection ▸ Conditional Access*: a policy *Require multifactor authentication* for all users (Entra ID P1), or *Security defaults* (free, all or nothing) | admin.google.com ▸ *Security ▸ 2-Step Verification* ▸ *Enforcement: On* |
 | Make it optional | Bind the *browser* flow: people who set up an authenticator are still asked for their code | Exclude users or groups in the policy, or turn it off | *Enforcement: Off* (people may still turn it on) |
-| Turn it off for everyone | *browser-mfa*: *OTP Form* = *Disabled* (the flow stays bound) | Disable the policy, or turn *Security defaults* off | *Enforcement: Off*, and *Allow users to turn on 2-Step Verification* unticked |
-| Exempt one person | Not with *browser-mfa* as installed | Conditional Access ▸ *Exclude* | Put them in an organisational unit or group where it is not enforced |
+| Turn it off for everyone | Bound flow (*browser* or *browser-mfa*): *OTP Form* = *Disabled* | Disable the policy, or turn *Security defaults* off | *Enforcement: Off*, and *Allow users to turn on 2-Step Verification* unticked |
+| Exempt one person | Optional (default): they simply don't turn it on. Not with *browser-mfa* | Conditional Access ▸ *Exclude* | Put them in an organisational unit or group where it is not enforced |
 | A person sets up or replaces their authenticator | *My security ▸ Manage my authenticator* (Keycloak account page, no new sign-in within `KEYCLOAK_AIA_MAX_AGE`, 12 h by default) | *My security ▸ Manage my authenticator* (opens mysignins.microsoft.com/security-info) | *My security ▸ Manage my authenticator* (opens myaccount.google.com, *2-Step Verification*) |
-| Lost phone (administrator) | Keycloak ▸ *Users* ▸ (person) ▸ *Credentials* ▸ delete the OTP entry: they set up a new one at the next sign-in | Entra admin center ▸ *Users* ▸ (person) ▸ *Authentication methods* ▸ *Require re-register multifactor authentication* | Admin console ▸ *Users* ▸ (person) ▸ *Security* ▸ *Get backup verification codes* |
+| Lost phone (administrator) | Keycloak ▸ *Users* ▸ (person) ▸ *Credentials* ▸ delete the OTP entry: they sign in with their password, then set up a new one (at the next sign-in when MFA is mandatory) | Entra admin center ▸ *Users* ▸ (person) ▸ *Authentication methods* ▸ *Require re-register multifactor authentication* | Admin console ▸ *Users* ▸ (person) ▸ *Security* ▸ *Get backup verification codes* |
 
 Changes apply at the next sign-in: people already signed in keep their session (12 h at most).
-The Keycloak start-up script installs *browser-mfa* only once, so what an administrator changes
+With `KEYCLOAK_MFA=required` the Keycloak start-up script installs *browser-mfa* only once, so what an administrator changes
 later in *Authentication ▸ Flows* survives restarts.
 
 ## Good to know

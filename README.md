@@ -402,7 +402,7 @@ All variables live in [`.env.example`](.env.example), with comments. The ones th
 | `GRAPHRAG_PUBLIC_URL` | `keycloak` | none | The address people type (`https://graphrag.example.com`): Keycloak's pages are under `/auth` |
 | `KEYCLOAK_ADMIN`, `KEYCLOAK_ADMIN_PASSWORD`, `KEYCLOAK_DB_PASSWORD`, `KEYCLOAK_ADMIN_PORT` | `keycloak` | `admin`, generated, generated, `8180` | Keycloak's first administrator (first start only), its database password, its admin console port on 127.0.0.1 |
 | `KEYCLOAK_AIA_MAX_AGE` | `keycloak` | `43200` | Seconds after signing in during which people set up or reset their own authenticator (*My security ▸ Manage my authenticator*) without signing in again (Keycloak's default: 300); set on the first start |
-| `KEYCLOAK_MFA` | `keycloak` | `required` | `required`: on the first start the realm gets the *browser-mfa* flow (password + authenticator code for everyone); `off`: left out |
+| `KEYCLOAK_MFA` | `keycloak` | `optional` | `optional`: each person turns MFA on for themselves (*My security ▸ Manage my authenticator*); `required`: the realm gets the *browser-mfa* flow (password + authenticator code for everyone), installed once |
 | `OAUTH2_SKIP_OIDC_DISCOVERY`, `OAUTH2_LOGIN_URL`, `OAUTH2_REDEEM_URL`, `OAUTH2_OIDC_JWKS_URL` | `keycloak` | `false`, empty | Sign-in at the public URL, token and keys inside the network; values in `.env.example` |
 | `OAUTH2_EMAIL_DOMAIN`, `OAUTH2_COOKIE_DOMAIN`, `OAUTH2_COOKIE_EXPIRE`, `OAUTH2_SCOPE` | no | `*`, empty, `12h`, `openid email profile` | Allowed e-mail domain, cookie domain, sign-in lifetime, requested scopes |
 | `MCP_OAUTH_ISSUER`, `MCP_OAUTH_AUDIENCE`, `MCP_OAUTH_RESOURCE`, `MCP_OAUTH_SCOPES` | no | empty (keys only) | OAuth access tokens on MCP, A2A and the public query API; see *MCP* |
@@ -452,12 +452,14 @@ the same site under `https://<host>/auth`.
 3. Realm *graphrag* ▸ *Users*: create each person with the e-mail of their *Administration ▸ Accounts*
    account (tick *Email verified*, set a password under *Credentials*). On an empty account
    store the first person to sign in becomes the Graph-RAG administrator.
-4. MFA for everyone is on from the first start: the realm's browser flow is *browser-mfa*
-   (password, then a 6-digit code from an authenticator app such as Microsoft Authenticator or
-   Google Authenticator); whoever has none sets it up at their first sign-in, with a QR code.
-   It is installed once, so later changes in *Authentication ▸ Flows* are kept (bind *browser*
-   again to make MFA optional). A lost phone: *Users ▸ (person) ▸ Credentials*, delete the OTP
-   entry. To leave it out, set `KEYCLOAK_MFA=off` before the first start.
+4. MFA is optional by default: each person turns it on for themselves in *My security ▸ Manage
+   my authenticator* (a QR code for an authenticator app such as Microsoft Authenticator or
+   Google Authenticator), and from then on Keycloak asks them for the 6-digit code. To make it
+   mandatory for everyone, set `KEYCLOAK_MFA=required`: on a start with `KEYCLOAK_ADMIN_PASSWORD`
+   set, the realm gets the *browser-mfa* flow (whoever has no authenticator sets one up at their
+   next sign-in). It is installed once, so later changes in *Authentication ▸ Flows* are kept
+   (bind *browser* again to make MFA optional). A lost phone: *Users ▸ (person) ▸ Credentials*,
+   delete the OTP entry.
 
 The realm (`keycloak/realm-graphrag.json`) is imported on the first start only: it locks an
 account for a while after 5 failed passwords, asks for 12 characters at least, and has two

@@ -396,9 +396,14 @@ All variables live in [`.env.example`](.env.example), with comments. The ones th
 | `GRAPHRAG_URL_IMPORT_HOSTS` | no | empty (any public host) | Allow-list for import by URL; `*.example.com` covers subdomains |
 | `GRAPHRAG_URL_IMPORT_USER_AGENT`, `GRAPHRAG_URL_IMPORT_TIMEOUT_S` | no | neutral, `240` | User-Agent of the download (sec.gov wants a contact address) and its overall time limit |
 | `MCP_ENABLED`, `MCP_ALLOWED_HOSTS` | when MCP is used | unset | See *MCP* |
-| `AUTH_MODE` | no | `standalone` | `standalone`, `office365`, `google` or `azure`; see *Signing in with your organisation* |
-| `COMPOSE_PROFILES` | `office365`, `google` | unset | `federated` starts the `oauth2-proxy` sign-in sidecar |
-| `OAUTH2_PROVIDER`, `OAUTH2_OIDC_ISSUER_URL`, `OAUTH2_CLIENT_ID`, `OAUTH2_CLIENT_SECRET`, `OAUTH2_COOKIE_SECRET`, `OAUTH2_REDIRECT_URL` | `office365`, `google` | none | The identity provider and the web application registered on it |
+| `AUTH_MODE` | no | `standalone` | `standalone`, `office365`, `google`, `keycloak` or `azure`; see *Signing in with your organisation* |
+| `COMPOSE_PROFILES` | `office365`, `google`, `keycloak` | unset | `federated` starts the `oauth2-proxy` sign-in sidecar; `federated,keycloak` also starts Keycloak and its database |
+| `OAUTH2_PROVIDER`, `OAUTH2_OIDC_ISSUER_URL`, `OAUTH2_CLIENT_ID`, `OAUTH2_CLIENT_SECRET`, `OAUTH2_COOKIE_SECRET`, `OAUTH2_REDIRECT_URL` | `office365`, `google`, `keycloak` | none | The identity provider and the web application registered on it |
+| `GRAPHRAG_PUBLIC_URL` | `keycloak` | none | The address people type (`https://graphrag.example.com`): Keycloak's pages are under `/auth` |
+| `KEYCLOAK_ADMIN`, `KEYCLOAK_ADMIN_PASSWORD`, `KEYCLOAK_DB_PASSWORD`, `KEYCLOAK_ADMIN_PORT` | `keycloak` | `admin`, generated, generated, `8180` | Keycloak's first administrator (first start only), its database password, its admin console port on 127.0.0.1 |
+| `KEYCLOAK_AIA_MAX_AGE` | `keycloak` | `43200` | Seconds after signing in during which people set up or reset their own authenticator (*My security ▸ Manage my authenticator*) without signing in again (Keycloak's default: 300); set on the first start |
+| `KEYCLOAK_MFA` | `keycloak` | `required` | `required`: on the first start the realm gets the *browser-mfa* flow (password + authenticator code for everyone); `off`: left out |
+| `OAUTH2_SKIP_OIDC_DISCOVERY`, `OAUTH2_LOGIN_URL`, `OAUTH2_REDEEM_URL`, `OAUTH2_OIDC_JWKS_URL` | `keycloak` | `false`, empty | Sign-in at the public URL, token and keys inside the network; values in `.env.example` |
 | `OAUTH2_EMAIL_DOMAIN`, `OAUTH2_COOKIE_DOMAIN`, `OAUTH2_COOKIE_EXPIRE`, `OAUTH2_SCOPE` | no | `*`, empty, `12h`, `openid email profile` | Allowed e-mail domain, cookie domain, sign-in lifetime, requested scopes |
 | `MCP_OAUTH_ISSUER`, `MCP_OAUTH_AUDIENCE`, `MCP_OAUTH_RESOURCE`, `MCP_OAUTH_SCOPES` | no | empty (keys only) | OAuth access tokens on MCP, A2A and the public query API; see *MCP* |
 | `MCP_OAUTH_JWKS_URL`, `MCP_OAUTH_EMAIL_CLAIMS`, `MCP_OAUTH_AUTHORIZATION_SERVERS` | no | discovered, `email,preferred_username,upn`, the issuer | Rarely needed |
@@ -406,8 +411,9 @@ All variables live in [`.env.example`](.env.example), with comments. The ones th
 
 **Not in `.env`, on purpose:** AI provider keys, on-premises URLs and model names. They are
 entered from the application and stored under `./data/api`. The only secrets `.env` holds are the
-two database secrets and, in `office365` / `google` mode, the sign-in client secret and cookie
-secret.
+two database secrets and, in `office365` / `google` / `keycloak` mode, the sign-in client secret
+and cookie secret (plus, for `keycloak`, its database and first-administrator passwords;
+`scripts/up.sh` / `up.ps1` generate them).
 
 ### Signing in with your organisation
 
@@ -419,14 +425,47 @@ release notes); an older `graphrag-web` image stops at start-up in any mode but 
 | `standalone` (default) | The application: e-mail and password | nothing |
 | `office365` | Microsoft Entra ID | an Entra app registration (platform *Web*, redirect URI `https://<host>/oauth2/callback`), `COMPOSE_PROFILES=federated`, `OAUTH2_PROVIDER=oidc`, `OAUTH2_OIDC_ISSUER_URL`, `OAUTH2_CLIENT_ID`, `OAUTH2_CLIENT_SECRET`, `OAUTH2_COOKIE_SECRET`, `OAUTH2_REDIRECT_URL` |
 | `google` | Google Workspace | an OAuth client *Web application* with the same redirect URI, `COMPOSE_PROFILES=federated`, `OAUTH2_PROVIDER=google`, the same `OAUTH2_*` lines without the issuer |
+| `keycloak` | Keycloak, run by this stack: no Microsoft or Google tenant needed | the `keycloak` block of `.env.example` (`COMPOSE_PROFILES=federated,keycloak`, `GRAPHRAG_PUBLIC_URL`, the `OAUTH2_*` lines), then people created in Keycloak; see below |
 | `azure` | Azure Container Apps *Easy Auth* in front of `graphrag-web` | Authentication on the Container App (Entra ID, *redirect to login*) with the machine paths listed in `.env.example` as excluded paths |
 
-Accounts and roles still live in *Admin ▸ Users*: the identity provider says who signs in, the
+Accounts and roles still live in *Administration ▸ Accounts*: the identity provider says who signs in, the
 application what they may do. A person the provider lets in but who has no active account sees
 "account not provisioned" instead of the application. On an empty account store, the first
 person to sign in becomes administrator. MCP, A2A and the public query API are never behind the
 sign-in page. `scripts/wslc.ps1` runs `standalone` only; use `scripts/up.ps1` for the other
 modes.
+
+#### Keycloak (`AUTH_MODE=keycloak`)
+
+For organisations without a Microsoft 365 or Google Workspace tenant. Keycloak and its Postgres
+run next to Graph-RAG (`graphrag-keycloak`, `graphrag-keycloak-db`, state in
+`./data/keycloak-db`, included in the backups); people sign in on Keycloak's pages, served by
+the same site under `https://<host>/auth`.
+
+1. In `.env`, uncomment the `keycloak` block of `.env.example` and replace
+   `https://graphrag.example.com` with your address everywhere. `scripts/up.sh` (or `up.ps1`)
+   generates the empty secrets and starts the stack.
+2. Open the admin console from the server itself, `http://127.0.0.1:8180/auth/admin` (from your
+   workstation: `ssh -L 8180:127.0.0.1:8180 <server>`), as `KEYCLOAK_ADMIN` with the generated
+   `KEYCLOAK_ADMIN_PASSWORD`. Create a permanent administrator in the *master* realm, then empty
+   `KEYCLOAK_ADMIN_PASSWORD` in `.env`. The admin console is never served on the public address.
+3. Realm *graphrag* ▸ *Users*: create each person with the e-mail of their *Administration ▸ Accounts*
+   account (tick *Email verified*, set a password under *Credentials*). On an empty account
+   store the first person to sign in becomes the Graph-RAG administrator.
+4. MFA for everyone is on from the first start: the realm's browser flow is *browser-mfa*
+   (password, then a 6-digit code from an authenticator app such as Microsoft Authenticator or
+   Google Authenticator); whoever has none sets it up at their first sign-in, with a QR code.
+   It is installed once, so later changes in *Authentication ▸ Flows* are kept (bind *browser*
+   again to make MFA optional). A lost phone: *Users ▸ (person) ▸ Credentials*, delete the OTP
+   entry. To leave it out, set `KEYCLOAK_MFA=off` before the first start.
+
+The realm (`keycloak/realm-graphrag.json`) is imported on the first start only: it locks an
+account for a while after 5 failed passwords, asks for 12 characters at least, and has two
+clients, `graphrag-web` (this site) and `graphrag-mcp` (MCP clients, see *MCP*). Later changes
+are made in the admin console. Signing out of Graph-RAG also ends the Keycloak session.
+
+Adding people, resetting passwords and handling MFA with Keycloak, Microsoft or Google:
+[docs/users-and-mfa.md](docs/users-and-mfa.md).
 
 ## 5. Network, TLS and reverse proxy
 
@@ -455,9 +494,11 @@ your own agents through the Model Context Protocol, **read-only**, **off by defa
 
 **Without a key (OAuth).** Set `MCP_OAUTH_ISSUER`, `MCP_OAUTH_AUDIENCE`, `MCP_OAUTH_RESOURCE`
 (`https://<host>/api/mcp`) and `MCP_OAUTH_SCOPES` in `.env` (an Entra example and the app
-registration steps are in `.env.example`), then restart. MCP clients such as Claude then open
+registration steps are in `.env.example`; with `AUTH_MODE=keycloak`, the four `MCP_OAUTH_*`
+lines of its `keycloak` block), then restart. With Keycloak, give MCP clients the client ID
+`graphrag-mcp` (public client, no secret) in their advanced OAuth settings. MCP clients such as Claude then open
 your organisation's sign-in page and act as that person, with their Graph-RAG role: an analyst
-cannot add documents. The person's e-mail must be an active account in *Admin ▸ Users*. The key
+cannot add documents. The person's e-mail must be an active account in *Administration ▸ Accounts*. The key
 keeps working for scripts. The same tokens are accepted by A2A and by the public query API
 (published queries; free GraphQL for administrators). *Admin ▸ MCP*, *A2A* and *API keys* show
 the settings in use and any configuration error.
@@ -644,6 +685,8 @@ scripts/up.sh · up.ps1       preflight, secrets, pull, start, wait
 scripts/backup.sh · .ps1     cold backup of ./data + .env
 scripts/wslc.ps1             start / stop / update with WSL containers, no Docker (§2a)
 reverse-proxy/               nginx and Apache TLS front-door examples
+keycloak/                    realm and start-up script of the bundled Keycloak (AUTH_MODE=keycloak)
+docs/                        AI model recommendations · users and MFA per sign-in mode
 schemas/                     JSON Schema for the model, ledger and prompt files — see schemas/README.md
 samples/model/               billing model (Graph-RAG settings as GraphRag stereotypes)
 samples/pdf/                 two invoices (one references a missing contract) + one recipe

@@ -59,6 +59,31 @@ if [ "${AUTH_COOKIE_SECURE:-true}" = "true" ]; then
 fi
 
 # ---------------------------------------------------------------------------
+# AUTH_MODE=keycloak: settings check, secrets generated when empty
+# ---------------------------------------------------------------------------
+set_env() {  # KEY VALUE: replace the active line, else append one
+  if grep -q "^$1=" .env; then sed -i.bak "s|^$1=.*|$1=$2|" .env && rm -f .env.bak
+  else printf '%s=%s\n' "$1" "$2" >> .env; fi
+  export "$1=$2"
+}
+if [ "${AUTH_MODE:-standalone}" = "keycloak" ]; then
+  [ -n "${GRAPHRAG_PUBLIC_URL:-}" ] || fail "AUTH_MODE=keycloak needs GRAPHRAG_PUBLIC_URL in .env (e.g. https://graphrag.example.com)."
+  case ",${COMPOSE_PROFILES:-}," in
+    *,federated,*) case ",${COMPOSE_PROFILES:-}," in *,keycloak,*) ;; *) fail "AUTH_MODE=keycloak needs COMPOSE_PROFILES=federated,keycloak in .env.";; esac ;;
+    *) fail "AUTH_MODE=keycloak needs COMPOSE_PROFILES=federated,keycloak in .env.";;
+  esac
+  for v in KEYCLOAK_DB_PASSWORD OAUTH2_CLIENT_SECRET OAUTH2_COOKIE_SECRET; do
+    if [ -z "${!v:-}" ]; then set_env "$v" "$(gen_secret)"; echo "    $v generated in .env"; fi
+  done
+  # The Keycloak administrator is created on the first start only (empty database).
+  if [ ! -d data/keycloak-db ] && [ -z "${KEYCLOAK_ADMIN_PASSWORD:-}" ]; then
+    set_env KEYCLOAK_ADMIN_PASSWORD "$(gen_secret)"
+    echo "    KEYCLOAK_ADMIN_PASSWORD generated in .env (Keycloak user ${KEYCLOAK_ADMIN:-admin}); empty it after the first start."
+  fi
+  mkdir -p data/keycloak-db
+fi
+
+# ---------------------------------------------------------------------------
 # Data folders. The API image runs as UID 10001 and must write ./data/api.
 # ---------------------------------------------------------------------------
 mkdir -p data/api data/qdrant data/neo4j/data data/neo4j/logs data/neo4j/import
@@ -102,5 +127,11 @@ fi
 
 host="${GRAPHRAG_HTTP_BIND:-0.0.0.0}"; [ "$host" = "0.0.0.0" ] && host="localhost"
 say "Graph-RAG is up:  http://${host}:${GRAPHRAG_HTTP_PORT:-8080}"
-echo "    First visit: create the administrator account, then Admin ▸ AI settings, then Model."
+if [ "${AUTH_MODE:-standalone}" = "keycloak" ]; then
+  echo "    Sign-in: ${GRAPHRAG_PUBLIC_URL} (Keycloak). Create people in the admin console,"
+  echo "    http://127.0.0.1:${KEYCLOAK_ADMIN_PORT:-8180}/auth/admin ▸ realm graphrag ▸ Users (see README)."
+  echo "    The first person to sign in becomes the Graph-RAG administrator."
+else
+  echo "    First visit: create the administrator account, then Admin ▸ AI settings, then Model."
+fi
 echo "    Sample model and PDFs: samples/ (see samples/README.md)."

@@ -55,7 +55,7 @@
     {
       "clientId": "graphrag-mcp",
       "name": "Graph-RAG MCP / A2A / API clients",
-      "description": "Public client (PKCE) for Claude, VS Code and other MCP clients: give them this client ID. Its access tokens carry aud=graphrag-api, which Graph-RAG requires.",
+      "description": "Public client (PKCE) for Claude, ChatGPT, VS Code and other MCP clients: give them this client ID. Its access tokens carry aud=graphrag-api, which Graph-RAG requires.",
       "enabled": true,
       "protocol": "openid-connect",
       "publicClient": true,
@@ -67,6 +67,7 @@
       "redirectUris": [
         "https://claude.ai/api/mcp/auth_callback",
         "https://claude.com/api/mcp/auth_callback",
+        "https://chatgpt.com/connector_platform_oauth_redirect",
         "https://vscode.dev/redirect",
         "http://127.0.0.1/*",
         "http://localhost/*"

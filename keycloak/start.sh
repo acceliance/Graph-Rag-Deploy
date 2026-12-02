@@ -24,6 +24,18 @@
 #       delete_credential accept GRAPHRAG_KEYCLOAK_AIA_MAX_AGE seconds instead
 #       (default 43200 = the 12 h Graph-RAG session). Once per realm as well
 #       (realm attribute graphragAiaMaxAge).
+#     * The MCP client (graphrag-mcp) gets the redirect URIs of
+#       GRAPHRAG_KEYCLOAK_MCP_REDIRECT_URIS (default: ChatGPT's callback) it
+#       lacks - realms imported before they were added to realm-graphrag.json.
+#       Repeated while the password is set; only adds, never removes.
+#     * Dynamic client registration (RFC 7591) for MCP clients that insist on
+#       it (ChatGPT), when GRAPHRAG_KEYCLOAK_DCR_TRUSTED_HOSTS is set (e.g.
+#       "chatgpt.com"): Keycloak's anonymous "Trusted Hosts" policy then accepts
+#       a registration from anywhere, but ONLY for clients whose redirect URIs
+#       are on those hosts ("*": any host). The realm default scope graphrag-api-audience puts
+#       aud=graphrag-api in their tokens (the API requires it). Applied at every
+#       start while the password is set: the variable is authoritative. Empty
+#       (the default): the policy is left as it is (Keycloak: registration refused).
 #    All of it is stored in Keycloak's database, so it survives restarts.
 set -u
 
@@ -31,6 +43,12 @@ KCADM=/opt/keycloak/bin/kcadm.sh
 REALM=graphrag
 FLOW=browser-mfa
 FORMS=browser-mfa-forms
+MCP_CLIENT=graphrag-mcp
+# Callbacks of MCP clients added since the realm file was first imported
+# (overridden by GRAPHRAG_KEYCLOAK_MCP_REDIRECT_URIS, space-separated).
+MCP_REDIRECT_URIS="https://chatgpt.com/connector_platform_oauth_redirect"
+AUDIENCE_SCOPE=graphrag-api-audience
+API_AUDIENCE=graphrag-api
 
 # Adds an execution (authenticator) to a flow; prints nothing.
 add_execution() { "$KCADM" create "authentication/flows/$1/executions/execution" -r "$REALM" --config "$cfg" -s "provider=$2" >/dev/null 2>&1; }
@@ -81,6 +99,88 @@ set_aia_max_age() {
   "$KCADM" update "realms/$REALM" --config "$cfg" -s "attributes.graphragAiaMaxAge=$1" >/dev/null 2>&1
 }
 
+# Adds each redirect URI of $1 (space-separated) missing from the MCP client
+# (realm-graphrag.json is imported only when the realm is created: realms made
+# earlier never get the URIs added to the file since). Only adds: URIs an
+# administrator put there are kept. Prints the URIs added.
+ensure_mcp_redirect_uris() {
+  local id current uri missing="" list
+  id=$("$KCADM" get clients -r "$REALM" --config "$cfg" -q "clientId=$MCP_CLIENT" \
+    --fields id --format csv --noquotes 2>/dev/null | head -n 1)
+  [ -n "$id" ] || return 1
+  set -f   # URIs like http://localhost/* are not file patterns (run in $(...): no leak)
+  # {"redirectUris":["a","b"]} -> "a","b" (no jq in the Keycloak image)
+  current=$("$KCADM" get "clients/$id" -r "$REALM" --config "$cfg" --fields redirectUris 2>/dev/null \
+    | tr -d '\n' | sed -e 's/^[^[]*\[//' -e 's/\][^]]*$//' -e 's/^ *//' -e 's/ *$//')
+  for uri in $1; do
+    case "$current" in *"\"$uri\""*) continue ;; esac
+    missing="$missing $uri"
+    current="${current:+$current, }\"$uri\""
+  done
+  [ -n "$missing" ] || return 0
+  "$KCADM" update "clients/$id" -r "$REALM" --config "$cfg" -b "{\"redirectUris\":[$current]}" >/dev/null 2>&1 || return 1
+  echo "$missing"
+}
+
+# Realm default client scope adding aud=graphrag-api to the access tokens of
+# every client created from now on (dynamically registered ones included).
+# Existing clients are unchanged (graphrag-mcp has its own audience mapper).
+ensure_audience_scope() {
+  local id
+  id=$("$KCADM" get client-scopes -r "$REALM" --config "$cfg" --fields id,name --format csv --noquotes 2>/dev/null \
+    | grep ",$AUDIENCE_SCOPE\$" | cut -d, -f1 | head -n 1)
+  if [ -z "$id" ]; then
+    id=$("$KCADM" create client-scopes -r "$REALM" --config "$cfg" -i -b "{
+      \"name\": \"$AUDIENCE_SCOPE\", \"protocol\": \"openid-connect\",
+      \"description\": \"Graph-RAG: aud=$API_AUDIENCE in access tokens (MCP / A2A / API)\",
+      \"attributes\": {\"include.in.token.scope\": \"false\", \"display.on.consent.screen\": \"false\"},
+      \"protocolMappers\": [{\"name\": \"audience $API_AUDIENCE\", \"protocol\": \"openid-connect\",
+        \"protocolMapper\": \"oidc-audience-mapper\", \"consentRequired\": false,
+        \"config\": {\"included.custom.audience\": \"$API_AUDIENCE\", \"access.token.claim\": \"true\",
+                     \"id.token.claim\": \"false\", \"introspection.token.claim\": \"true\"}}]}" 2>/dev/null) || return 1
+    [ -n "$id" ] || return 1
+  fi
+  # (already a default: Keycloak answers 409, nothing to do)
+  if "$KCADM" get "realms/$REALM/default-default-client-scopes" --config "$cfg" --fields id --format csv --noquotes 2>/dev/null \
+      | grep -qx "$id"; then
+    return 0
+  fi
+  "$KCADM" update "default-default-client-scopes/$id" -r "$REALM" --config "$cfg" >/dev/null 2>&1
+}
+
+# Anonymous registration policy "Trusted Hosts": requests from any address, but
+# only for clients whose URIs are on the hosts of $1 (space- or comma-separated).
+# "*": any host - Keycloak refuses a Trusted Hosts policy that checks nothing, so
+# the policy is removed (the other anonymous policies - consent, max clients,
+# scopes - still apply), and created again when a host list is set later.
+set_dcr_trusted_hosts() {
+  local id hosts="" h parent
+  id=$("$KCADM" get components -r "$REALM" --config "$cfg" \
+    -q type=org.keycloak.services.clientregistration.policy.ClientRegistrationPolicy \
+    --fields id,name,subType --format csv --noquotes 2>/dev/null | grep ',Trusted Hosts,anonymous$' | cut -d, -f1 | head -n 1)
+  if [ "$1" = "*" ]; then
+    [ -z "$id" ] || "$KCADM" delete "components/$id" -r "$REALM" --config "$cfg" >/dev/null 2>&1
+    return
+  fi
+  set -f
+  for h in $(echo "$1" | tr ',' ' '); do hosts="${hosts:+$hosts,}\"$h\""; done
+  set +f
+  if [ -z "$id" ]; then
+    parent=$("$KCADM" get "realms/$REALM" --config "$cfg" --fields id --format csv --noquotes 2>/dev/null | head -n 1)
+    [ -n "$parent" ] || return 1
+    "$KCADM" create components -r "$REALM" --config "$cfg" -b "{\"name\": \"Trusted Hosts\",
+      \"providerId\": \"trusted-hosts\", \"subType\": \"anonymous\", \"parentId\": \"$parent\",
+      \"providerType\": \"org.keycloak.services.clientregistration.policy.ClientRegistrationPolicy\",
+      \"config\": {\"trusted-hosts\": [$hosts], \"host-sending-registration-request-must-match\": [\"false\"],
+                 \"client-uris-must-match\": [\"true\"]}}" >/dev/null 2>&1
+    return
+  fi
+  "$KCADM" update "components/$id" -r "$REALM" --config "$cfg" \
+    -s "config.\"trusted-hosts\"=[$hosts]" \
+    -s 'config."host-sending-registration-request-must-match"=["false"]' \
+    -s 'config."client-uris-must-match"=["true"]' >/dev/null 2>&1
+}
+
 if [ -z "${KC_BOOTSTRAP_ADMIN_PASSWORD:-}" ]; then
   unset KC_BOOTSTRAP_ADMIN_USERNAME KC_BOOTSTRAP_ADMIN_PASSWORD
 else
@@ -117,6 +217,20 @@ else
       echo "[graphrag] realm $REALM: authenticator set-up from the account page without a new sign-in (${GRAPHRAG_KEYCLOAK_AIA_MAX_AGE:-43200} s)"
     else
       echo "[graphrag] WARNING: could not set max_auth_age on realm $REALM" >&2
+    fi
+    if added=$(ensure_mcp_redirect_uris "${GRAPHRAG_KEYCLOAK_MCP_REDIRECT_URIS:-$MCP_REDIRECT_URIS}"); then
+      if [ -n "$added" ]; then
+        echo "[graphrag] realm $REALM: client $MCP_CLIENT accepts the redirect URI(s)$added"
+      fi
+    else
+      echo "[graphrag] WARNING: could not add the redirect URIs of client $MCP_CLIENT in realm $REALM" >&2
+    fi
+    if [ -n "${GRAPHRAG_KEYCLOAK_DCR_TRUSTED_HOSTS:-}" ]; then
+      if ensure_audience_scope && set_dcr_trusted_hosts "$GRAPHRAG_KEYCLOAK_DCR_TRUSTED_HOSTS"; then
+        echo "[graphrag] realm $REALM: dynamic client registration for redirect URIs on: $GRAPHRAG_KEYCLOAK_DCR_TRUSTED_HOSTS (tokens carry aud=$API_AUDIENCE)"
+      else
+        echo "[graphrag] WARNING: could not set up dynamic client registration in realm $REALM" >&2
+      fi
     fi
     rm -f "$cfg"
   ) &

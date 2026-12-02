@@ -446,7 +446,8 @@ the same site under `https://<host>/auth`.
    `https://graphrag.example.com` with your address everywhere. `scripts/up.sh` (or `up.ps1`)
    generates the empty secrets and starts the stack.
 2. Open the admin console from the server itself, `http://127.0.0.1:8180/auth/admin` (from your
-   workstation: `ssh -L 8180:127.0.0.1:8180 <server>`), as `KEYCLOAK_ADMIN` with the generated
+   workstation, through an SSH tunnel on the same port: `ssh -N -L 8180:127.0.0.1:8180 root@<your-server>`;
+   another port, e.g. when 8180 is busy on your machine: [docs/users-and-mfa.md](docs/users-and-mfa.md#opening-the-console-from-your-workstation-ssh-tunnel)), as `KEYCLOAK_ADMIN` with the generated
    `KEYCLOAK_ADMIN_PASSWORD`. Create a permanent administrator in the *master* realm, then empty
    `KEYCLOAK_ADMIN_PASSWORD` in `.env`. The admin console is never served on the public address.
 3. Realm *graphrag* ▸ *Users*: create each person with the e-mail of their *Administration ▸ Accounts*

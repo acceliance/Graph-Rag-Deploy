@@ -28,10 +28,33 @@ in *My security* (click your name).
 | Remove | Keycloak ▸ *Users* ▸ disable or delete, and deactivate in *Administration ▸ Accounts* | Deactivate in *Administration ▸ Accounts* (or block in Entra ID) | Deactivate in *Administration ▸ Accounts* (or suspend in Google) |
 | Forgotten password | Keycloak ▸ *Users* ▸ *Credentials* ▸ *Reset password* | Your Microsoft 365 administrator | Your Google Workspace administrator |
 
-**The Keycloak console** is only served on the server itself:
-`http://127.0.0.1:8180/auth/admin` (from a workstation: `ssh -L 8180:127.0.0.1:8180 <server>`).
-Sign in with the Keycloak administrator account (`KEYCLOAK_ADMIN`), not your own
-account. *Administration ▸ Users ▸ Open Keycloak* opens it on the realm's users.
+**The Keycloak console** is only served on the server itself, on
+`http://127.0.0.1:<KEYCLOAK_ADMIN_PORT>/auth/admin` (port `8180` by default). Sign in with the
+Keycloak administrator account (`KEYCLOAK_ADMIN`), not your own account.
+*Administration ▸ Users ▸ Open Keycloak* opens it on the realm's users.
+
+### Opening the console from your workstation (SSH tunnel)
+
+The console is never published on the public address: reach it through an SSH tunnel that
+carries a port of your workstation to the same port on the server. With
+`KEYCLOAK_ADMIN_PORT=8181` in the server's `.env`:
+
+```bash
+ssh -N -L 8181:127.0.0.1:8181 root@<your-server>
+```
+
+- `<your-server>`: the server's DNS name or IP address; `root` any account allowed to SSH in.
+- `-N` opens the tunnel only (no remote shell): leave the window open while you work, close it
+  with Ctrl+C.
+- Then browse to `http://127.0.0.1:8181/auth/admin`, realm *graphrag* ▸ *Users*.
+- **Use the same port on both sides.** Keycloak redirects the browser to
+  `http://127.0.0.1:<KEYCLOAK_ADMIN_PORT>/auth`, so the local port must equal
+  `KEYCLOAK_ADMIN_PORT` (with the default: `ssh -N -L 8180:127.0.0.1:8180 root@<your-server>`).
+- **Local port already in use** (`bind [127.0.0.1]:8180: Permission denied` or `Address already
+  in use`, typically a Graph-RAG with Keycloak running on your own machine): pick a free port
+  for the server instead. In the server's `.env` set `KEYCLOAK_ADMIN_PORT=8181`, then
+  `docker compose up -d keycloak graphrag-api`, and tunnel that port as above.
+  On Windows, `Get-NetTCPConnection -LocalPort 8180` shows who holds the port.
 
 ## MFA
 

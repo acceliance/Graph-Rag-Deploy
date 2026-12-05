@@ -84,8 +84,16 @@ if ($envMap['AUTH_MODE'] -eq 'keycloak') {
     if (-not $envMap['GRAPHRAG_PUBLIC_URL']) { Fail "AUTH_MODE=keycloak needs GRAPHRAG_PUBLIC_URL in .env (e.g. https://graphrag.example.com)." }
     $profiles = @(($envMap['COMPOSE_PROFILES'] -split ',') | ForEach-Object { $_.Trim() })
     if (-not ($profiles -contains 'federated' -and $profiles -contains 'keycloak')) { Fail "AUTH_MODE=keycloak needs COMPOSE_PROFILES=federated,keycloak in .env." }
-    foreach ($v in 'KEYCLOAK_DB_PASSWORD', 'OAUTH2_CLIENT_SECRET', 'OAUTH2_COOKIE_SECRET') {
+    if ($envMap.ContainsKey('KEYCLOAK_MFA')) {
+        Fail "KEYCLOAK_MFA is removed: MFA is decided in Graph-RAG (Administration > MFA) and enforced by Keycloak. Delete the line from .env (see docs/users-and-mfa.md)."
+    }
+    $newServiceSecret = -not $envMap['KEYCLOAK_SERVICE_SECRET']
+    foreach ($v in 'KEYCLOAK_DB_PASSWORD', 'OAUTH2_CLIENT_SECRET', 'OAUTH2_COOKIE_SECRET', 'KEYCLOAK_SERVICE_SECRET') {
         if (-not $envMap[$v]) { Set-EnvValue $v (New-Secret); Write-Host "    $v generated in .env" }
+    }
+    # The service account (MFA enforced by Keycloak) is created on a start with the admin password.
+    if ($newServiceSecret -and (Test-Path 'data\keycloak-db') -and -not $envMap['KEYCLOAK_ADMIN_PASSWORD']) {
+        Warn "KEYCLOAK_SERVICE_SECRET is new: set KEYCLOAK_ADMIN_PASSWORD (the Keycloak administrator's) in .env for one start so that Keycloak creates the service account graphrag-admin, then empty it again."
     }
     # The Keycloak administrator is created on the first start only (empty database).
     if (-not (Test-Path 'data\keycloak-db') -and -not $envMap['KEYCLOAK_ADMIN_PASSWORD']) {

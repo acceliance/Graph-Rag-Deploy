@@ -8,16 +8,22 @@
 #       (KC_HOSTNAME_ADMIN, 127.0.0.1 only): otherwise the administrator would
 #       sign in on the PUBLIC address (KC_HOSTNAME), where the edge refuses
 #       /auth/realms/master. Repeated while the password is set.
-#     * MFA (GRAPHRAG_KEYCLOAK_MFA):
-#       - optional (the default): nothing installed. Keycloak's own browser flow
-#         asks for an authenticator code only from people who set one up; each
-#         person turns it on for themselves (My security ▸ Manage my
-#         authenticator).
-#       - required: the realm gets the "browser-mfa" flow - password, then an
-#         authenticator code, set up at the first sign-in by whoever has none -
-#         bound as its browser flow. Done ONCE per realm (marked by the realm
-#         attribute graphragMfaFlow): an administrator who later binds another
-#         flow, or deletes this one, keeps their choice across restarts.
+#     * MFA administered in Graph-RAG, enforced by Keycloak (DFS §18.1,
+#       Specifications/functional-specification-graph-rag.md): the
+#       "browser-mfa" flow - password, then an
+#       authenticator code, set up at the first sign-in by whoever has none -
+#       is created when missing, WITHOUT being bound. The application binds it
+#       as the browser flow (Admin ▸ MFA ▸ "Require MFA for everyone") or goes
+#       back to the built-in "browser" flow (a code only from people who set
+#       up an authenticator). Per-person MFA (My security, Admin ▸ MFA) goes
+#       through the application as well.
+#     * Service account of the application (confidential client
+#       graphrag-admin, secret GRAPHRAG_KEYCLOAK_SERVICE_SECRET): realm-management
+#       roles view-users, manage-users, view-realm, manage-realm (to bind the
+#       browser flow). Created when missing; its secret is realigned on the
+#       variable at every such start (the variable is authoritative). Empty:
+#       nothing is created and MFA stays managed in Keycloak (each person on
+#       their Keycloak account page).
 #     * No second sign-in to set up or delete an authenticator from the account
 #       page (My security ▸ Manage my authenticator): Keycloak asks for one when
 #       the last sign-in is older than 5 minutes; CONFIGURE_TOTP and
@@ -44,6 +50,7 @@ REALM=graphrag
 FLOW=browser-mfa
 FORMS=browser-mfa-forms
 MCP_CLIENT=graphrag-mcp
+SERVICE_CLIENT=graphrag-admin
 # Callbacks of MCP clients added since the realm file was first imported
 # (overridden by GRAPHRAG_KEYCLOAK_MCP_REDIRECT_URIS, space-separated).
 MCP_REDIRECT_URIS="https://chatgpt.com/connector_platform_oauth_redirect"
@@ -65,25 +72,39 @@ set_requirement() {
   done
 }
 
-install_mfa_flow() {
-  # (the whole realm is read: "--fields attributes" leaves custom attributes out)
-  if "$KCADM" get "realms/$REALM" --config "$cfg" 2>/dev/null | grep -q '"graphragMfaFlow"'; then
-    return 0   # done before: the administrator's later choices win
+# Creates the $FLOW flow when missing (not bound: the application picks the browser flow).
+ensure_mfa_flow() {
+  if "$KCADM" get "authentication/flows" -r "$REALM" --config "$cfg" --fields alias --format csv --noquotes | grep -qx "$FLOW"; then
+    return 0
   fi
-  if ! "$KCADM" get "authentication/flows" -r "$REALM" --config "$cfg" --fields alias --format csv --noquotes | grep -qx "$FLOW"; then
-    "$KCADM" create authentication/flows -r "$REALM" --config "$cfg" -s "alias=$FLOW" -s providerId=basic-flow \
-      -s topLevel=true -s builtIn=false -s "description=Graph-RAG: password, then an authenticator code for everyone" >/dev/null 2>&1 || return 1
-    add_execution "$FLOW" auth-cookie || return 1
-    add_execution "$FLOW" identity-provider-redirector || return 1
-    "$KCADM" create "authentication/flows/$FLOW/executions/flow" -r "$REALM" --config "$cfg" \
-      -s "alias=$FORMS" -s type=basic-flow -s provider=registration-page-form \
-      -s "description=Username, password and authenticator code" >/dev/null 2>&1 || return 1
-    add_execution "$FORMS" auth-username-password-form || return 1
-    add_execution "$FORMS" auth-otp-form || return 1
-    set_requirement ',auth-cookie,|,identity-provider-redirector,|^[^,]*,'"$FORMS"',' ALTERNATIVE
-    set_requirement ',auth-username-password-form,|,auth-otp-form,' REQUIRED
+  "$KCADM" create authentication/flows -r "$REALM" --config "$cfg" -s "alias=$FLOW" -s providerId=basic-flow     -s topLevel=true -s builtIn=false -s "description=Graph-RAG: password, then an authenticator code for everyone" >/dev/null 2>&1 || return 1
+  add_execution "$FLOW" auth-cookie || return 1
+  add_execution "$FLOW" identity-provider-redirector || return 1
+  "$KCADM" create "authentication/flows/$FLOW/executions/flow" -r "$REALM" --config "$cfg"     -s "alias=$FORMS" -s type=basic-flow -s provider=registration-page-form     -s "description=Username, password and authenticator code" >/dev/null 2>&1 || return 1
+  add_execution "$FORMS" auth-username-password-form || return 1
+  add_execution "$FORMS" auth-otp-form || return 1
+  set_requirement ',auth-cookie,|,identity-provider-redirector,|^[^,]*,'"$FORMS"',' ALTERNATIVE
+  set_requirement ',auth-username-password-form,|,auth-otp-form,' REQUIRED
+}
+
+# Service account of the application ($SERVICE_CLIENT, secret $1): created when
+# missing, secret realigned, user and realm administration roles (per-person MFA,
+# browser flow).
+ensure_service_client() {
+  local id
+  id=$("$KCADM" get clients -r "$REALM" --config "$cfg" -q "clientId=$SERVICE_CLIENT"     --fields id --format csv --noquotes 2>/dev/null | head -n 1)
+  if [ -z "$id" ]; then
+    "$KCADM" create clients -r "$REALM" --config "$cfg" -b "{
+      \"clientId\": \"$SERVICE_CLIENT\", \"name\": \"Graph-RAG - service account\",
+      \"description\": \"Graph-RAG API: per-person MFA and MFA for everyone, decided in the application.\",
+      \"enabled\": true, \"protocol\": \"openid-connect\", \"publicClient\": false,
+      \"clientAuthenticatorType\": \"client-secret\", \"secret\": \"$1\",
+      \"standardFlowEnabled\": false, \"implicitFlowEnabled\": false, \"directAccessGrantsEnabled\": false,
+      \"serviceAccountsEnabled\": true}" >/dev/null 2>&1 || return 1
+  else
+    "$KCADM" update "clients/$id" -r "$REALM" --config "$cfg" -s "secret=$1" -s serviceAccountsEnabled=true >/dev/null 2>&1 || return 1
   fi
-  "$KCADM" update "realms/$REALM" --config "$cfg" -s "browserFlow=$FLOW" -s 'attributes.graphragMfaFlow=installed' >/dev/null 2>&1
+  "$KCADM" add-roles -r "$REALM" --config "$cfg" --uusername "service-account-$SERVICE_CLIENT"     --cclientid realm-management --rolename view-users --rolename manage-users     --rolename view-realm --rolename manage-realm >/dev/null 2>&1
 }
 
 # Account page actions (set up / delete an authenticator) without a fresh sign-in
@@ -204,15 +225,20 @@ else
         echo "[graphrag] WARNING: could not set the master realm frontend URL to ${KC_HOSTNAME_ADMIN}" >&2
       fi
     fi
-    case "${GRAPHRAG_KEYCLOAK_MFA:-optional}" in
-      required|on|true|yes|1)
-        if install_mfa_flow; then
-          echo "[graphrag] realm $REALM: browser flow $FLOW (MFA for everyone) in place"
-        else
-          echo "[graphrag] WARNING: could not install the $FLOW flow in realm $REALM" >&2
-        fi ;;
-      *) echo "[graphrag] realm $REALM: MFA optional - each person turns it on for themselves (GRAPHRAG_KEYCLOAK_MFA=${GRAPHRAG_KEYCLOAK_MFA:-optional})" ;;
-    esac
+    if ensure_mfa_flow; then
+      echo "[graphrag] realm $REALM: flow $FLOW available (MFA for everyone, switched on from Graph-RAG)"
+    else
+      echo "[graphrag] WARNING: could not create the $FLOW flow in realm $REALM" >&2
+    fi
+    if [ -n "${GRAPHRAG_KEYCLOAK_SERVICE_SECRET:-}" ]; then
+      if ensure_service_client "$GRAPHRAG_KEYCLOAK_SERVICE_SECRET"; then
+        echo "[graphrag] realm $REALM: service account $SERVICE_CLIENT ready (MFA administered in Graph-RAG)"
+      else
+        echo "[graphrag] WARNING: could not set up the service account $SERVICE_CLIENT in realm $REALM" >&2
+      fi
+    else
+      echo "[graphrag] realm $REALM: KEYCLOAK_SERVICE_SECRET empty - MFA stays managed in Keycloak" >&2
+    fi
     if set_aia_max_age "${GRAPHRAG_KEYCLOAK_AIA_MAX_AGE:-43200}"; then
       echo "[graphrag] realm $REALM: authenticator set-up from the account page without a new sign-in (${GRAPHRAG_KEYCLOAK_AIA_MAX_AGE:-43200} s)"
     else

@@ -241,6 +241,10 @@ Invoke-Wslc "Starting graphrag-api" (@('run', '-d', '--name', 'graphrag-api', '-
     MCP_OAUTH_JWKS_URL              = V MCP_OAUTH_JWKS_URL
     MCP_OAUTH_EMAIL_CLAIMS          = V MCP_OAUTH_EMAIL_CLAIMS
     MCP_OAUTH_AUTHORIZATION_SERVERS = V MCP_OAUTH_AUTHORIZATION_SERVERS
+    MCP_OAUTH_FACADE                = V MCP_OAUTH_FACADE 'false'
+    MCP_OAUTH_CLIENT_ID             = V MCP_OAUTH_CLIENT_ID
+    MCP_OAUTH_CLIENT_SECRET         = V MCP_OAUTH_CLIENT_SECRET
+    MCP_OAUTH_REDIRECT_URIS         = V MCP_OAUTH_REDIRECT_URIS
     A2A_OAUTH_RESOURCE              = V A2A_OAUTH_RESOURCE
     PUBLIC_API_OAUTH_RESOURCE       = V PUBLIC_API_OAUTH_RESOURCE
     TZ                              = V TZ 'Europe/Paris'

@@ -159,6 +159,10 @@ services:
       - OAUTH2_CLIENT_ID=${OAUTH2_CLIENT_ID:-}
       # Admin ▸ Users links to the Keycloak admin console (host only, never public)
       - KEYCLOAK_ADMIN_URL=http://127.0.0.1:${KEYCLOAK_ADMIN_PORT:-8180}/auth
+      # AUTH_MODE=keycloak: MFA decided in Graph-RAG (Admin ▸ MFA, My security), enforced by
+      # Keycloak through its admin API with the service account graphrag-admin; empty = managed in Keycloak
+      - KEYCLOAK_URL=http://graphrag-keycloak:8080/auth
+      - KEYCLOAK_SERVICE_SECRET=${KEYCLOAK_SERVICE_SECRET:-}
       # OAuth on /mcp, /a2a and /public (resource server); MCP_OAUTH_ISSUER empty => keys only
       - MCP_OAUTH_ISSUER=${MCP_OAUTH_ISSUER:-}
       - MCP_OAUTH_AUDIENCE=${MCP_OAUTH_AUDIENCE:-}
@@ -167,6 +171,12 @@ services:
       - MCP_OAUTH_JWKS_URL=${MCP_OAUTH_JWKS_URL:-}
       - MCP_OAUTH_EMAIL_CLAIMS=${MCP_OAUTH_EMAIL_CLAIMS:-}
       - MCP_OAUTH_AUTHORIZATION_SERVERS=${MCP_OAUTH_AUTHORIZATION_SERVERS:-}
+      # OAuth facade (graphrag/mcp/oauth_facade.py) for issuers without dynamic registration or PKCE (Entra ID):
+      # connectors need the MCP URL only, the secret stays server-side. ID/secret also shown in My security.
+      - MCP_OAUTH_FACADE=${MCP_OAUTH_FACADE:-false}
+      - MCP_OAUTH_CLIENT_ID=${MCP_OAUTH_CLIENT_ID:-}
+      - MCP_OAUTH_CLIENT_SECRET=${MCP_OAUTH_CLIENT_SECRET:-}
+      - MCP_OAUTH_REDIRECT_URIS=${MCP_OAUTH_REDIRECT_URIS:-}
       - A2A_OAUTH_RESOURCE=${A2A_OAUTH_RESOURCE:-}
       - PUBLIC_API_OAUTH_RESOURCE=${PUBLIC_API_OAUTH_RESOURCE:-}
 
@@ -330,8 +340,9 @@ services:
       - KC_CACHE=local                   # one node: no cluster discovery at start-up
       - KC_BOOTSTRAP_ADMIN_USERNAME=${KEYCLOAK_ADMIN:-admin}
       - KC_BOOTSTRAP_ADMIN_PASSWORD=${KEYCLOAK_ADMIN_PASSWORD:-}
-      # keycloak/start.sh: MFA optional (each person turns it on); required: browser-mfa flow for everyone, set once per realm
-      - GRAPHRAG_KEYCLOAK_MFA=${KEYCLOAK_MFA:-optional}
+      # keycloak/start.sh: creates the browser-mfa flow (bound from Admin ▸ MFA, not here) and, with
+      # this secret, the service account graphrag-admin the API uses to enforce MFA (secret realigned)
+      - GRAPHRAG_KEYCLOAK_SERVICE_SECRET=${KEYCLOAK_SERVICE_SECRET:-}
       # ... and no second sign-in to set up / reset one's authenticator within this many seconds
       - GRAPHRAG_KEYCLOAK_AIA_MAX_AGE=${KEYCLOAK_AIA_MAX_AGE:-43200}
       # ... and redirect URIs added to the graphrag-mcp client if missing (space-separated; default: ChatGPT callback)

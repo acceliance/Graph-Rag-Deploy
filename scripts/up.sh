@@ -72,9 +72,17 @@ if [ "${AUTH_MODE:-standalone}" = "keycloak" ]; then
     *,federated,*) case ",${COMPOSE_PROFILES:-}," in *,keycloak,*) ;; *) fail "AUTH_MODE=keycloak needs COMPOSE_PROFILES=federated,keycloak in .env.";; esac ;;
     *) fail "AUTH_MODE=keycloak needs COMPOSE_PROFILES=federated,keycloak in .env.";;
   esac
-  for v in KEYCLOAK_DB_PASSWORD OAUTH2_CLIENT_SECRET OAUTH2_COOKIE_SECRET; do
+  if grep -q '^[[:space:]]*KEYCLOAK_MFA[[:space:]]*=' .env; then
+    fail "KEYCLOAK_MFA is removed: MFA is decided in Graph-RAG (Administration ▸ MFA) and enforced by Keycloak. Delete the line from .env (see docs/users-and-mfa.md)."
+  fi
+  new_service_secret=""; [ -n "${KEYCLOAK_SERVICE_SECRET:-}" ] || new_service_secret=1
+  for v in KEYCLOAK_DB_PASSWORD OAUTH2_CLIENT_SECRET OAUTH2_COOKIE_SECRET KEYCLOAK_SERVICE_SECRET; do
     if [ -z "${!v:-}" ]; then set_env "$v" "$(gen_secret)"; echo "    $v generated in .env"; fi
   done
+  # The service account (MFA enforced by Keycloak) is created on a start with the admin password.
+  if [ -n "$new_service_secret" ] && [ -d data/keycloak-db ] && [ -z "${KEYCLOAK_ADMIN_PASSWORD:-}" ]; then
+    warn "KEYCLOAK_SERVICE_SECRET is new: set KEYCLOAK_ADMIN_PASSWORD (the Keycloak administrator's) in .env for one start so that Keycloak creates the service account graphrag-admin, then empty it again."
+  fi
   # The Keycloak administrator is created on the first start only (empty database).
   if [ ! -d data/keycloak-db ] && [ -z "${KEYCLOAK_ADMIN_PASSWORD:-}" ]; then
     set_env KEYCLOAK_ADMIN_PASSWORD "$(gen_secret)"

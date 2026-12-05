@@ -60,19 +60,80 @@ ssh -N -L 8181:127.0.0.1:8181 root@<your-server>
 
 Graph-RAG never asks for the code itself when a provider signs people in: the provider does.
 
-| | Keycloak | Microsoft Entra ID | Google Workspace |
-|---|---|---|---|
-| Default | **Optional**: each person turns it on for themselves (row below); Keycloak's *browser* flow then asks them for their code (`KEYCLOAK_MFA=required` makes it mandatory for everyone) | Your tenant's rules | Your domain's rules |
-| Make it mandatory for everyone | `KEYCLOAK_MFA=required` and `KEYCLOAK_ADMIN_PASSWORD` in `.env`, restart Keycloak: the start-up script installs and binds *browser-mfa* (once). Already installed: *Authentication ▸ Flows ▸ browser-mfa* ▸ *Action ▸ Bind flow ▸ Browser flow* | entra.microsoft.com ▸ *Protection ▸ Conditional Access*: a policy *Require multifactor authentication* for all users (Entra ID P1), or *Security defaults* (free, all or nothing) | admin.google.com ▸ *Security ▸ 2-Step Verification* ▸ *Enforcement: On* |
-| Make it optional | Bind the *browser* flow: people who set up an authenticator are still asked for their code | Exclude users or groups in the policy, or turn it off | *Enforcement: Off* (people may still turn it on) |
-| Turn it off for everyone | Bound flow (*browser* or *browser-mfa*): *OTP Form* = *Disabled* | Disable the policy, or turn *Security defaults* off | *Enforcement: Off*, and *Allow users to turn on 2-Step Verification* unticked |
-| Exempt one person | Optional (default): they simply don't turn it on. Not with *browser-mfa* | Conditional Access ▸ *Exclude* | Put them in an organisational unit or group where it is not enforced |
-| A person sets up or replaces their authenticator | *My security ▸ Manage my authenticator* (Keycloak account page, no new sign-in within `KEYCLOAK_AIA_MAX_AGE`, 12 h by default) | *My security ▸ Manage my authenticator* (opens mysignins.microsoft.com/security-info) | *My security ▸ Manage my authenticator* (opens myaccount.google.com, *2-Step Verification*) |
-| Lost phone (administrator) | Keycloak ▸ *Users* ▸ (person) ▸ *Credentials* ▸ delete the OTP entry: they sign in with their password, then set up a new one (at the next sign-in when MFA is mandatory) | Entra admin center ▸ *Users* ▸ (person) ▸ *Authentication methods* ▸ *Require re-register multifactor authentication* | Admin console ▸ *Users* ▸ (person) ▸ *Security* ▸ *Get backup verification codes* |
+### Keycloak: decided in Graph-RAG, enforced by Keycloak
+
+With `AUTH_MODE=keycloak` and `KEYCLOAK_SERVICE_SECRET` set, MFA is administered **in Graph-RAG**
+and Keycloak applies it through its admin API (service account `graphrag-admin`, created by the
+Keycloak start-up script). Keycloak keeps the people, their passwords and their authenticators;
+Graph-RAG keeps the decisions:
+
+| | Where | What Keycloak does |
+|---|---|---|
+| Mandatory for everyone | *Administration ▸ MFA* ▸ *Require MFA for every account* | Binds the *browser-mfa* flow (password, then a code); people without an authenticator set one up at their next sign-in. Unticked: back to the *browser* flow, and MFA is removed from the accounts for which it is not otherwise required or chosen |
+| Mandatory for some roles | *Administration ▸ MFA* ▸ *Require MFA for these roles* | Required action *Configure OTP* on those accounts (set-up at the next sign-in); the *browser* flow then asks them for their code |
+| Mandatory for one person | *Administration ▸ MFA* ▸ *Force for this account* | Same; the person cannot turn it off |
+| A person turns it on or off | *My security* ▸ *Turn on MFA* / *Turn off MFA* (refused while an administrator requires it) | On: set-up at the next sign-in (a link signs them out so that it happens now). Off: their authenticators are deleted |
+| New phone | *My security* ▸ *Change device* | Authenticators deleted, a new one set up at the next sign-in |
+| Lost phone (administrator) | *Administration ▸ MFA* ▸ *Reset* | Same, for that account |
+
+- If Keycloak refuses (unreachable, or the *browser-mfa* flow missing), *Require MFA for every
+  account* is not saved and an error says so.
+- Graph-RAG reads only "an authenticator is set up" from Keycloak. MFA changes made in the
+  Keycloak console on accounts known to Graph-RAG (a required action removed, an authenticator
+  added or deleted, another browser flow bound) are undone within 5 minutes. Keycloak accounts
+  without a Graph-RAG account, and deactivated accounts, are left alone.
+- **Upgrading** a deployment that used `KEYCLOAK_MFA` (removed): set `KEYCLOAK_SERVICE_SECRET`
+  (`scripts/up.ps1` / `up.sh` generate it) and `KEYCLOAK_ADMIN_PASSWORD` for one start so that
+  the service account is created, then empty the password again. On its first contact Graph-RAG
+  takes the existing state over: a realm bound to *browser-mfa* becomes *Require MFA for every
+  account*, and everyone who already has an authenticator keeps MFA as their own choice.
+- Without `KEYCLOAK_SERVICE_SECRET`, MFA stays managed in Keycloak as before: each person on
+  their Keycloak account page (*My security ▸ Manage my authenticator*), the administrator in
+  the console (*Authentication ▸ Flows*, *Users ▸ Credentials*).
+
+### Setting `KEYCLOAK_SERVICE_SECRET`
+
+The secret of the Keycloak service account `graphrag-admin`, which Graph-RAG (API) uses to apply
+MFA decisions through Keycloak's admin API. It is known only to `.env`, the API and Keycloak:
+protect it like the other secrets (the account can change the realm's sign-in flow).
+
+| | |
+|---|---|
+| New installation | `scripts/up.ps1` / `up.sh` generate it in `.env` with the other secrets. Nothing to do |
+| Existing installation (upgrade) | 1. Add it to `.env`: `KEYCLOAK_SERVICE_SECRET=<random>`, e.g. `python -c "import secrets;print(secrets.token_urlsafe(32))"` or `openssl rand -hex 32`.<br>2. Set `KEYCLOAK_ADMIN_PASSWORD` (the master realm administrator's password) for **this one start**: Keycloak's start-up script needs it to create the account.<br>3. `docker compose up -d keycloak graphrag-api` (or `scripts/up.sh`).<br>4. Empty `KEYCLOAK_ADMIN_PASSWORD` again |
+| Changing it | Same as an upgrade: the script realigns the account's secret on every start where `KEYCLOAK_ADMIN_PASSWORD` is set (`.env` is authoritative); restart the API too |
+
+**Check.** The Keycloak log shows
+`[graphrag] realm graphrag: service account graphrag-admin ready (MFA administered in Graph-RAG)`
+(`docker logs graphrag-keycloak 2>&1 | grep '\[graphrag\]'`), and *Administration ▸ MFA* shows
+*Require MFA for every account*, the roles and the per-account table.
+
+**Troubleshooting**
+
+- *Administration ▸ MFA* shows only a sentence saying MFA is handled by the identity provider, no
+  switch: the API has no `KEYCLOAK_SERVICE_SECRET` (`docker exec graphrag-api printenv
+  KEYCLOAK_SERVICE_SECRET` is empty). Set it in `.env` and run `docker compose up -d keycloak graphrag-api`.
+- Keycloak log: `KEYCLOAK_SERVICE_SECRET empty - MFA stays managed in Keycloak`: same cause, on
+  the Keycloak side.
+- No `service account graphrag-admin ready` line: Keycloak started without `KEYCLOAK_ADMIN_PASSWORD`,
+  so the account was not created (or not realigned). Set it for one start.
+- API log `MFA: reconciliation with Keycloak failed (IDP_UNAVAILABLE)` once at start-up: the API
+  was up before Keycloak; harmless, it retries every 5 minutes. Repeated: Keycloak unreachable
+  from the API (`KEYCLOAK_URL`, default `http://graphrag-keycloak:8080/auth`) or the secret differs
+  from Keycloak's (restart Keycloak with `KEYCLOAK_ADMIN_PASSWORD` to realign it).
+
+### Microsoft and Google
+
+| | Microsoft Entra ID | Google Workspace |
+|---|---|---|
+| Default | Your tenant's rules | Your domain's rules |
+| Make it mandatory for everyone | entra.microsoft.com ▸ *Protection ▸ Conditional Access*: a policy *Require multifactor authentication* for all users (Entra ID P1), or *Security defaults* (free, all or nothing) | admin.google.com ▸ *Security ▸ 2-Step Verification* ▸ *Enforcement: On* |
+| Make it optional | Exclude users or groups in the policy, or turn it off | *Enforcement: Off* (people may still turn it on) |
+| Exempt one person | Conditional Access ▸ *Exclude* | Put them in an organisational unit or group where it is not enforced |
+| A person sets up or replaces their authenticator | *My security ▸ Manage my authenticator* (opens mysignins.microsoft.com/security-info) | *My security ▸ Manage my authenticator* (opens myaccount.google.com, *2-Step Verification*) |
+| Lost phone (administrator) | Entra admin center ▸ *Users* ▸ (person) ▸ *Authentication methods* ▸ *Require re-register multifactor authentication* | Admin console ▸ *Users* ▸ (person) ▸ *Security* ▸ *Get backup verification codes* |
 
 Changes apply at the next sign-in: people already signed in keep their session (12 h at most).
-With `KEYCLOAK_MFA=required` the Keycloak start-up script installs *browser-mfa* only once, so what an administrator changes
-later in *Authentication ▸ Flows* survives restarts.
 
 ## Good to know
 
